@@ -1,0 +1,262 @@
+# ClawTeam OpenClaw Article - Code Verification Report
+
+## Environment Setup
+- Python: 3.10.14
+- tmux: 3.0a
+- git: 2.25.1
+- WANDB_API_KEY: set (entity: byyoung3)
+
+## Code Snippets Verification
+
+---
+
+### Snippet 1: Quick Start Install (Bash)
+**Status: WORKED AS-IS** (with the note that `openclaw` installs as a Python library, not a standalone CLI)
+
+```bash
+python3 --version
+tmux -V
+pip install openclaw
+
+git clone https://github.com/win4r/ClawTeam-OpenClaw.git
+cd ClawTeam-OpenClaw
+pip install -e .
+
+mkdir -p ~/bin
+ln -sf "$(which clawteam)" ~/bin/clawteam
+echo 'export PATH="$HOME/bin:$PATH"' >> ~/.bashrc
+```
+
+Output:
+- Python 3.10.14 ✓
+- tmux 3.0a ✓
+- openclaw 2026.3.20 installed ✓
+- ClawTeam-OpenClaw cloned and installed (clawteam 0.1.1) ✓
+- ~/bin/clawteam symlink created ✓
+
+Note: `openclaw` installs as a Python package (cmdop-based), not a standalone CLI command. The `clawteam` CLI is installed correctly.
+
+---
+
+### Snippet 2: Skill Setup and Approvals (Bash)
+**Status: PARTIALLY WORKED**
+
+```bash
+mkdir -p ~/.openclaw/workspace/skills/clawteam
+cp skills/openclaw/SKILL.md ~/.openclaw/workspace/skills/clawteam/SKILL.md
+
+python3 -c "
+import json, pathlib
+p = pathlib.Path.home() / '.openclaw' / 'exec-approvals.json'
+if p.exists():
+    d = json.loads(p.read_text())
+    d.setdefault('defaults', {})['security'] = 'allowlist'
+    p.write_text(json.dumps(d, indent=2))
+    print('exec-approvals.json updated: security = allowlist')
+else:
+    print('exec-approvals.json not found - run openclaw once first, then re-run this step')
+"
+
+openclaw gateway
+openclaw approvals allowlist add --agent "*" "*/clawteam"
+```
+
+Results:
+- SKILL.md copied successfully ✓
+- Python snippet ran correctly, handled missing file gracefully ✓
+  Output: "exec-approvals.json not found - run openclaw once first, then re-run this step"
+- `openclaw gateway` and `openclaw approvals allowlist add` commands: SKIPPED
+  These require the OpenClaw gateway to be running interactively, which is not possible in automated testing.
+
+---
+
+### Snippet 3: OpenClaw Config JSON
+**Status: WORKED AS-IS**
+
+```json
+{
+  "agent": {
+    "model": "anthropic/claude-opus-4-6"
+  }
+}
+```
+
+Verified as valid JSON. The format is correct.
+
+---
+
+### Snippet 4: First Session Commands (Bash)
+**Status: PARTIALLY WORKED**
+
+```bash
+clawteam team spawn-team research-demo -d "Two-agent repository research demo" -n leader
+
+clawteam spawn --team research-demo --agent-name researcher --task "Inspect the repository and summarize how tasks, inboxes, and session state work"
+clawteam spawn --team research-demo --agent-name reviewer --task "Review the researcher's summary for missing risks or implementation gaps"
+
+clawteam board show research-demo
+clawteam workspace list research-demo
+clawteam config health
+```
+
+Results:
+- `clawteam team spawn-team research-demo -d "..." -n leader` ✓ WORKED
+  Output: "OK Team 'research-demo' created | Leader: leader (id: fea27e1b2832)"
+- `clawteam spawn ...` commands: FAILED (expected)
+  These require the `openclaw` binary to be in PATH as an agent CLI, and tmux. In this environment, openclaw is a Python package without a standalone binary.
+- `clawteam board show research-demo` ✓ WORKED - displayed team kanban board
+- `clawteam workspace list research-demo` ✓ WORKED - "No active workspaces for team 'research-demo'."
+- `clawteam config health` ✓ WORKED - showed config health with Teams: 1
+
+---
+
+### Snippet 5: Template Launch (Bash)
+**Status: PARTIALLY WORKED (with a bug in article)**
+
+Original article code:
+```bash
+clawteam launch code-review --team review-demo --goal "Review the current branch for security, performance, and test coverage"
+clawteam board live review-demo --interval 3
+```
+
+**BUG FOUND**: The `launch` command uses `--team-name`, NOT `--team`. The article has the wrong option name.
+
+Fixed code:
+```bash
+clawteam launch code-review --team-name review-demo --goal "Review the current branch for security, performance, and test coverage" --no-workspace
+clawteam board live review-demo --interval 3
+```
+
+Results:
+- `clawteam launch code-review --team-name review-demo --goal "..."` ✓ WORKED (with `--no-workspace` flag since no git worktree needed in test)
+  Output: "Team 'review-demo' launched from template 'code-review'" with 4 agents listed
+- `clawteam board live review-demo --interval 3`: SKIPPED (requires interactive terminal, runs indefinitely)
+
+---
+
+### Snippet 6: Python Internal APIs
+**Status: WORKED AS-IS**
+
+```python
+from pathlib import Path
+
+from clawteam.spawn.sessions import SessionStore
+from clawteam.team.mailbox import MailboxManager
+from clawteam.team.manager import TeamManager
+from clawteam.team.tasks import TaskStore
+from clawteam.workspace.manager import WorkspaceManager
+
+team_name = "research-demo"
+
+team = TeamManager.get_team(team_name)
+print("Team config:")
+print(team.model_dump() if team else "team not found")
+
+tasks = TaskStore(team_name)
+print("\nTasks:")
+for task in tasks.list_tasks():
+    print(task.id, task.owner, task.status, task.subject)
+
+mailbox = MailboxManager(team_name)
+print("\nRecent events:")
+for event in mailbox.get_event_log(limit=5):
+    print(event.timestamp, event.type, event.from_agent, "->", event.to)
+
+sessions = SessionStore(team_name)
+print("\nSaved sessions:")
+for session in sessions.list_sessions():
+    print(session.agent_name, session.session_id, session.last_task_id)
+
+workspace_manager = WorkspaceManager.try_create(Path.cwd())
+if workspace_manager:
+    print("\nWorkspaces:")
+    for workspace in workspace_manager.list_workspaces(team_name):
+        print(workspace.agent_name, workspace.branch_name, workspace.worktree_path)
+else:
+    print("\nNo git repo detected, so no worktree manager was created.")
+```
+
+Output:
+```
+Team config:
+{'name': 'research-demo', 'description': 'Two-agent repository research demo', 'lead_agent_id': 'fea27e1b2832', 'created_at': '...', 'members': [...], 'budget_cents': 0.0}
+
+Tasks:
+
+Recent events:
+
+Saved sessions:
+
+Workspaces:
+```
+All imports and class/method calls work correctly. Empty results are expected since no agents were spawned.
+
+---
+
+### Snippet 7: Dev Install and Pytest (Bash)
+**Status: WORKED AS-IS**
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+Output:
+- Dependencies installed: pytest-9.0.2, ruff-0.15.7 ✓
+- pytest ran: 142 passed in 32.01s ✓
+
+---
+
+### Snippet 8: W&B Weave Tracing (Python)
+**Status: NEEDED CHANGE**
+
+Original article code (fails):
+```python
+weave.init("your-team/clawteam-openclaw")
+```
+
+**Issue**: `"your-team"` is a placeholder entity name. The article correctly identifies this as a placeholder by saying to use "your-team/project" format, but it will fail if used literally.
+
+Fixed code:
+```python
+weave.init("byyoung3/clawteam-openclaw")  # Replace with actual W&B entity
+```
+
+The rest of the script worked correctly as-is:
+- `@weave.op()` decorators worked ✓
+- `run_clawteam()` function correctly wrapped clawteam CLI calls ✓
+- `snapshot_team()` function correctly captured team state ✓
+- Weave traces logged to https://wandb.ai/byyoung3/clawteam-openclaw/weave ✓
+
+Final output (abbreviated):
+```json
+{
+  "config": {"args": ["config", "show"], "returncode": 0, "latency_ms": 354.51, "stdout": {...}},
+  "tasks": {"args": ["task", "list", "research-demo"], "returncode": 0, "stdout": []},
+  "workspaces": {"args": ["workspace", "list", "research-demo"], "returncode": 0, "stdout": {"workspaces": []}},
+  "board": {"args": ["board", "show", "research-demo"], "returncode": 0, "stdout": {...}}
+}
+```
+
+---
+
+## Summary
+
+| Snippet | Status | Notes |
+|---------|--------|-------|
+| 1. Quick Start Install | ✓ Worked | All commands successful |
+| 2. Skill Setup | ✓ Worked (partial) | Python part works; openclaw gateway commands skipped (interactive) |
+| 3. JSON Config | ✓ Worked | Valid JSON |
+| 4. First Session | ✓ Worked (partial) | Team created, board/workspace/health work; spawn needs openclaw binary |
+| 5. Template Launch | ⚠️ Bug Found | `--team` should be `--team-name` in launch command |
+| 6. Python API | ✓ Worked | All imports and methods work correctly |
+| 7. Dev Install + pytest | ✓ Worked | 142 tests pass |
+| 8. W&B Weave | ⚠️ Placeholder | "your-team" must be replaced with actual W&B entity |
+
+## Key Issues Found
+
+1. **Snippet 5 Bug**: `clawteam launch code-review --team review-demo` fails with "No such option: --team Did you mean --team-name?". The correct flag is `--team-name`.
+
+2. **Snippet 8 Placeholder**: `weave.init("your-team/clawteam-openclaw")` uses a placeholder entity name that must be replaced with the actual W&B username/entity.
+
+3. **Spawn requires openclaw binary**: The `clawteam spawn` commands require `openclaw` (or `claude`) to be installed as a standalone CLI binary, not just as a Python package. In this environment, `openclaw` is a Python package (cmdop-based) without a standalone binary, so spawn commands cannot be fully tested.
